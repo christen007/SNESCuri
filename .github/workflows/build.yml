@@ -10,7 +10,7 @@ jobs:
     name: Windows editor (SNESCuri.exe)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: cmake -S . -B build -A x64
@@ -31,7 +31,7 @@ jobs:
           Copy-Item -Recurse examples "$out/examples"
           Copy-Item README.md $out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: SNESCuri-windows-x64
           path: dist/SNESCuri
@@ -40,7 +40,7 @@ jobs:
     name: Engine + ROM simulation tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Runtime binary matches its source
         run: |

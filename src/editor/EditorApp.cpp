@@ -47,8 +47,14 @@ bool IsImageFile(const fs::path& p) {
 
 std::string NowStamp() {
     std::time_t t = std::time(nullptr);
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
     char buf[16];
-    std::strftime(buf, sizeof buf, "%H:%M:%S", std::localtime(&t));
+    std::strftime(buf, sizeof buf, "%H:%M:%S", &tmv);
     return buf;
 }
 
