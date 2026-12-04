@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "Midi.h"
+#include "Music.h"
 #include "Rom.h"
 #include "Snes.h"
 
@@ -24,6 +26,9 @@ struct Project {
     int frameSize = 16;
     int framesPerDir = 3;
     PlayerSettings player;  // enabled is derived from playerSource
+
+    // Music
+    music::Settings music;
 
     std::string Folder() const;
     std::string Resolve(const std::string& rel) const;     // project-relative -> absolute
@@ -49,10 +54,15 @@ struct CompiledAssets {
     Image playerSource;
     SpriteSheetResult player;
 
+    bool hasMusic = false;
+    midi::File midi;
+    music::Build music;
+
     std::vector<LogLine> log;
 };
 
-void CompileAssets(const Project& p, CompiledAssets& out);
+void CompileAssets(const Project& p, CompiledAssets& out);   // art + music
+void CompileMusic(const Project& p, CompiledAssets& out);    // music only (faster when only music changed)
 BuildResult ExportRom(const Project& p, const CompiledAssets& a);
 
 }  // namespace snes

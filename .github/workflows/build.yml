@@ -42,10 +42,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Runtime binary matches its source
+      - name: Engine binaries match their sources
         run: |
           python3 tools/asm65816.py runtime/runtime.s /tmp/runtime.bin
           cmp /tmp/runtime.bin runtime/runtime.bin
+          python3 tools/spc700asm.py runtime/spc_driver.s /tmp/spc_driver.bin
+          cmp /tmp/spc_driver.bin runtime/spc_driver.bin
 
       - name: Build core + CLI
         run: |
@@ -57,6 +59,7 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow
           python3 tests/test_rom_sim.py build/snescuri-cli
+          python3 tests/test_music_sim.py build/snescuri-cli
 
   release:
     name: Publish latest release

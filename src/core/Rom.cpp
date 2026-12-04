@@ -118,6 +118,14 @@ BuildResult BuildRom(const GameBuildInput& in) {
     Put16(r, H + 24, std::clamp(ps.speed, 1, 8));
     Put16(r, H + 26, std::clamp(ps.animDelay, 1, 60));
 
+    if (in.musicImage && !in.musicImage->empty()) {
+        const auto& m = *in.musicImage;
+        if ((int)m.size() > rom::kMaxMusicBytes) { res.error = "Music data is larger than 64 KB."; return res; }
+        std::copy(m.begin(), m.end(), r.begin() + rom::kMusicOffset);
+        Put16(r, H + 56, (int)m.size());
+        res.notes.push_back("Music: " + std::to_string((m.size() + 0x200 + 1023) / 1024) + "/64 KB audio RAM.");
+    }
+
     FixChecksum(r);
     res.rom = std::move(r);
     res.ok = true;

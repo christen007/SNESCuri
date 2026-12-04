@@ -147,11 +147,12 @@ void EditorApp::Init(float dpiScale) {
     openWelcome_ = settings_.showWelcome || settings_.recent.empty();
     if (!settings_.showWelcome && !settings_.recent.empty() && fs::exists(fs::u8path(settings_.recent.front()), ec))
         OpenProject(settings_.recent.front());
-    Log(LogLine::Info, "SNESCuri editor started. Template: Top-down. Output: 128 KB LoROM .sfc");
+    Log(LogLine::Info, "SNESCuri editor started. Template: Top-down. Output: 256 KB LoROM .sfc");
     UpdateTitle();
 }
 
 void EditorApp::Shutdown() {
+    platform::AudioStop();
     SaveSettings();
     FreeTextures();
     for (auto& kv : thumbs_) FreeTexture(kv.second);
@@ -182,6 +183,7 @@ void EditorApp::Frame() {
     if (showVram_) DrawVram();
     if (showLog_) DrawOutputLog();
     if (showAnimator_) DrawSpriteAnimator();
+    if (showMusic_) DrawMusicPanel();
     DrawPopups();
 }
 
@@ -206,6 +208,7 @@ void EditorApp::BuildDefaultLayout(ImGuiID id) {
     ImGui::DockBuilderDockWindow("Details", rightBottom);
     ImGui::DockBuilderDockWindow("Output Log", bottom);
     ImGui::DockBuilderDockWindow("Sprite Animator", bottom);
+    ImGui::DockBuilderDockWindow("Music", bottom);
     ImGui::DockBuilderDockWindow("Content Browser", bottom);
     ImGui::DockBuilderFinish(id);
 }
@@ -483,8 +486,19 @@ void EditorApp::BrowseImport(AssetRole role) {
 void EditorApp::Rebuild() {
     if (!hasProject_) return;
     int oldW = assets_.hasBackground ? assets_.background.imageW : 0;
+    platform::AudioStop();
+    previewPcm_.clear();
     snes::CompileAssets(project_, assets_);
     for (auto& l : assets_.log) Log(l.level, l.text);
+    {
+        std::error_code e2;
+        midiTime_ = project_.music.midiSource.empty()
+                        ? fs::file_time_type{}
+                        : fs::last_write_time(fs::u8path(project_.Resolve(project_.music.midiSource)), e2);
+        sampleTimes_.clear();
+        for (auto& smp : project_.music.samples)
+            sampleTimes_[smp.source] = fs::last_write_time(fs::u8path(project_.Resolve(smp.source)), e2);
+    }
     UpdateTextures();
     if (assets_.hasBackground && assets_.background.imageW != oldW) fitRequested_ = true;
     std::error_code ec;
@@ -512,6 +526,20 @@ void EditorApp::CheckHotReload() {
     if (changed) {
         Log(LogLine::Info, "Source art changed on disk; reimporting.");
         Defer([this] { Rebuild(); });
+        return;
+    }
+    bool musicChanged = false;
+    if (!project_.music.midiSource.empty()) {
+        auto t = fs::last_write_time(fs::u8path(project_.Resolve(project_.music.midiSource)), ec);
+        if (!ec && t != midiTime_) musicChanged = true;
+    }
+    for (auto& smp : project_.music.samples) {
+        auto t = fs::last_write_time(fs::u8path(project_.Resolve(smp.source)), ec);
+        if (!ec && t != sampleTimes_[smp.source]) musicChanged = true;
+    }
+    if (musicChanged) {
+        Log(LogLine::Info, "Music files changed on disk; reconverting.");
+        Defer([this] { RebuildMusic(); });
     }
 }
 
@@ -570,13 +598,21 @@ void EditorApp::OnFilesDropped(const std::vector<std::string>& files) {
         }
         return;
     }
+    if (ext == ".mid" || ext == ".midi") {
+        ImportMidi(f);
+        return;
+    }
+    if (ext == ".wav") {
+        AddSample(f);
+        return;
+    }
     if (IsImageFile(fs::u8path(f))) {
         droppedFile_ = f;
         openDropChoice_ = true;
         return;
     }
     Log(LogLine::Warning, "Can't import " + fs::u8path(f).filename().u8string() +
-                              " yet. Images (PNG/BMP/TGA/JPG) and .snesproj files are supported.");
+                              " yet. Images, MIDI, WAV and .snesproj files are supported.");
 }
 
 bool EditorApp::RequestClose() {
@@ -603,6 +639,7 @@ void EditorApp::HandleShortcuts() {
     if (Shortcut(ImGuiMod_Ctrl | ImGuiKey_E, g)) ExportDialog();
     if (Shortcut(ImGuiMod_Ctrl | ImGuiKey_B, g)) BrowseImport(AssetRole::Background);
     if (Shortcut(ImGuiMod_Ctrl | ImGuiKey_P, g)) BrowseImport(AssetRole::Player);
+    if (Shortcut(ImGuiMod_Ctrl | ImGuiKey_M, g)) BrowseMidi();
     if (Shortcut(ImGuiKey_F5, g)) Play();
     if (Shortcut(ImGuiKey_F7, g)) Defer([this] { Rebuild(); });
 }
@@ -628,6 +665,8 @@ void EditorApp::DrawMenuBar() {
         Separator();
         if (MenuItem("Import Background...", "Ctrl+B", false, hasProject_)) BrowseImport(AssetRole::Background);
         if (MenuItem("Import Player Sprite Sheet...", "Ctrl+P", false, hasProject_)) BrowseImport(AssetRole::Player);
+        if (MenuItem("Import Music (MIDI)...", "Ctrl+M", false, hasProject_)) BrowseMidi();
+        if (MenuItem("Import Instrument Sample (WAV)...", nullptr, false, hasProject_)) BrowseSample();
         Separator();
         if (MenuItem("Export ROM (.sfc)...", "Ctrl+E", false, hasProject_)) ExportDialog();
         Separator();
@@ -655,12 +694,14 @@ void EditorApp::DrawMenuBar() {
         MenuItem("Details", nullptr, &showDetails_);
         MenuItem("Content Browser", nullptr, &showContent_);
         MenuItem("Sprite Animator", nullptr, &showAnimator_);
+        MenuItem("Music", nullptr, &showMusic_);
         MenuItem("VRAM", nullptr, &showVram_);
         MenuItem("Output Log", nullptr, &showLog_);
         Separator();
         if (MenuItem("Reset Layout")) {
             layoutReset_ = true;
-            showViewport_ = showOutliner_ = showDetails_ = showContent_ = showVram_ = showLog_ = showAnimator_ = true;
+            showViewport_ = showOutliner_ = showDetails_ = showContent_ = showVram_ = showLog_ = showAnimator_ =
+                showMusic_ = true;
         }
         Separator();
         if (MenuItem("Theme: SNES Dark", nullptr, settings_.theme == 0)) { ApplyTheme(0); SaveSettings(); }
@@ -731,9 +772,7 @@ void EditorApp::DrawToolbar() {
         if (ToolbarButton("tb_spr", "Player Sprite", "Import a player sprite sheet (Ctrl+P)", IconSprite))
             BrowseImport(AssetRole::Player);
         SameLine();
-        BeginDisabled(true);
-        ToolbarButton("tb_music", "Music", "MIDI import arrives in Milestone 3", IconMusic);
-        EndDisabled();
+        if (ToolbarButton("tb_music", "Music", "Import a MIDI song (Ctrl+M)", IconMusic)) BrowseMidi();
         SameLine();
         SeparatorEx(ImGuiSeparatorFlags_Vertical);
         SameLine();
@@ -771,7 +810,10 @@ void EditorApp::DrawStatusBar() {
                 SeparatorEx(ImGuiSeparatorFlags_Vertical);
                 Text("Sprite colors %d/15", assets_.hasPlayer ? assets_.player.palette.used - 1 : 0);
                 SeparatorEx(ImGuiSeparatorFlags_Vertical);
-                Text("ROM 128 KB LoROM");
+                if (assets_.hasMusic) Text("Audio RAM %.1f/63.5 KB", assets_.music.aramUsed() / 1024.0);
+                else TextDisabled("No music");
+                SeparatorEx(ImGuiSeparatorFlags_Vertical);
+                Text("ROM 256 KB LoROM");
                 if (dirty_) {
                     SeparatorEx(ImGuiSeparatorFlags_Vertical);
                     TextColored(ImColor(theme::Colors().warn), "Unsaved changes");
@@ -1002,7 +1044,9 @@ void EditorApp::DrawOutliner() {
             TreePop();
         }
         if (TreeNodeEx("Audio", base | ImGuiTreeNodeFlags_DefaultOpen)) {
-            leaf("Music  (MIDI - Milestone 3)", Selection::Music, true);
+            std::string muLabel = "Music  " + (project_.music.midiSource.empty() ? std::string("(none)")
+                                                   : fs::u8path(project_.music.midiSource).filename().u8string());
+            leaf(muLabel.c_str(), Selection::Music, true);
             TreePop();
         }
         TreePop();
@@ -1072,7 +1116,7 @@ void EditorApp::DetailsProject() {
     SeparatorText("Output");
     TextDisabled("Format");
     SameLine(GetFontSize() * 7);
-    Text("LoROM, 128 KB, NTSC");
+    Text("LoROM, 256 KB, NTSC");
     TextDisabled("Saved to");
     SameLine(GetFontSize() * 7);
     TextWrapped("%s", DefaultRomPath().c_str());
@@ -1195,17 +1239,6 @@ void EditorApp::DetailsPlayer() {
         if (s.usedColorKey) TextDisabled("Transparency: top-left pixel color used as the key.");
         for (auto& w : s.warnings) TextColored(ImColor(theme::Colors().warn), "%s", w.c_str());
     }
-}
-
-void EditorApp::DetailsMusic() {
-    using namespace ImGui;
-    SeparatorText("Music (Milestone 3)");
-    TextWrapped("Coming next: import a .mid file, assign SNES instruments (short WAV samples converted to BRR), "
-                "and the editor converts everything into SPC700 sound-driver data that fits the SNES's 64 KB of "
-                "audio RAM.");
-    BeginDisabled();
-    Button("Import MIDI...");
-    EndDisabled();
 }
 
 // =============================================================================
@@ -1550,8 +1583,8 @@ void EditorApp::DrawPopups() {
 
     SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (BeginPopupModal("About SNESCuri", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        Text("SNESCuri 0.1 - Milestone 1");
-        TextDisabled("A Super Nintendo game editor. Exports 128 KB LoROM .sfc files.");
+        Text("SNESCuri 0.2 - Music");
+        TextDisabled("A Super Nintendo game editor. Exports 256 KB LoROM .sfc files.");
         Spacing();
         TextUnformatted("Uses Dear ImGui (MIT) and stb_image (public domain).");
         Spacing();

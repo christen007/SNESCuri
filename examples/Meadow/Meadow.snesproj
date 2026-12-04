@@ -21,5 +21,11 @@
     "startY": 120,
     "speed": 1,
     "animDelay": 8
+  },
+  "music": {
+    "midi": "assets/meadow_theme.mid",
+    "masterVolume": 100,
+    "channels": [],
+    "samples": []
   }
 }

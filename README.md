@@ -5,7 +5,7 @@ press **Play**, and get a real `.sfc` ROM that runs in any SNES emulator.
 
 ![icon](docs/icon.png)
 
-## Milestone 1 features
+## Features
 
 - Dockable editor (Viewport, Outliner, Details, Content Browser, Sprite Animator, VRAM, Output Log)
   in an SNES grey-and-purple theme, with a light "Console" variant.
@@ -18,7 +18,11 @@ press **Play**, and get a real `.sfc` ROM that runs in any SNES emulator.
 - **Play (F5):** exports the ROM and opens it in your emulator. Set the emulator in Edit > Preferences,
   or leave it blank to use whatever Windows opens `.sfc` files with.
 - **Hot reload:** save your PNG in Aseprite or Photoshop and the editor reimports it.
-- Drag PNGs or `.snesproj` files from Explorer onto the window.
+- **Music:** import a General MIDI file and it becomes real SNES music. Each channel gets a built-in SNES
+  instrument automatically (piano, strings, bass, flute, drum kit and more), or pick one yourself, or use
+  your own WAV recordings. Preview exactly how it will sound on the SNES inside the editor, see the 64 KB
+  audio RAM budget, and set the loop point with a `loopStart` marker (or CC111) in your MIDI.
+- Drag PNGs, MIDI, WAV or `.snesproj` files from Explorer onto the window.
 
 ## Getting the app
 
@@ -41,7 +45,9 @@ cmake --build build --config Release
 2. Toolbar > **Background**: choose your level PNG.
 3. Toolbar > **Player Sprite**: choose your sheet (rows: Down, Left, Right, Up).
 4. Drag the hero in the viewport to set the start position.
-5. Press **F5**.
+5. Toolbar > **Music**: choose a `.mid` file. Tweak instruments in the **Music** panel and press Play there
+   to preview.
+6. Press **F5**.
 
 Art tips are in Help > SNES Art Limits Cheat Sheet, and in `docs/ARCHITECTURE.md`.
 
@@ -49,6 +55,7 @@ Art tips are in Help > SNES Art Limits Cheat Sheet, and in `docs/ARCHITECTURE.md
 
 ```
 snescuri-cli build MyGame.snesproj -o MyGame.sfc
+snescuri-cli render-music MyGame.snesproj preview.wav
 ```
 
 ## License notes

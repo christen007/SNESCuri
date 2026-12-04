@@ -11,6 +11,8 @@
 ;   +24 speed (px/frame)  +26 anim delay         +28 has sprite
 ;   +32 frame tile table [dir*4 + frame] (16 bytes)
 ;   +48 OAM attribute per direction (4 bytes, $40 = h-flip)
+;   +56 music: audio RAM image length (0 = no music); image at $04:8000
+;       (continues at $05:8000), uploaded to $0200 and started there
 ;  Directions: 0 down, 1 left, 2 right, 3 up
 ; =============================================================================
 
@@ -39,6 +41,9 @@ BBAD0    = $4301
 A1T0L    = $4302
 A1B0     = $4304
 DAS0L    = $4305
+APUIO0   = $2140
+APUIO1   = $2141
+APUIO2   = $2142
 
 ; ---- ROM data (filled by the editor) ----
 HDR      = $02F000
@@ -65,6 +70,9 @@ dma_bank    = $0122
 dma_size    = $0124
 vram_addr   = $0126
 scroll_y    = $0128
+apu_idx     = $012A
+apu_len     = $012C
+apu_len2    = $012E
 oam_buf     = $0200          ; 544 bytes: $0200-$041F
 
 .org $8000
@@ -175,6 +183,9 @@ Reset:
         stx DAS0L
         lda #$01
         sta MDMAEN
+
+        ; ---- music: upload sound driver + song to the audio CPU
+        jsr UploadApu
 
         ; ---- OAM buffer: every sprite off-screen
         rep #$20
@@ -484,6 +495,93 @@ BuildOam:
         rts
 
 ; =============================================================================
+; UploadApu: send the audio RAM image to the SPC700 through the IPL boot ROM
+; protocol, then start it at $0200. In: A8, XY16
+UploadApu:
+        .a8
+        .i16
+        rep #$20
+        lda f:HDR+56
+        sta apu_len
+        sep #$20
+        beq @none_lo
+        bra @go
+@none_lo:
+        lda apu_len+1
+        bne @go
+        rts
+@go:
+        rep #$20
+@ready:
+        lda APUIO0              ; wait for $BBAA from the IPL ROM
+        cmp #$BBAA
+        bne @ready
+        lda apu_len
+        sec
+        sbc #$8000
+        bpl @two_banks
+        lda #$0000
+@two_banks:
+        sta apu_len2            ; bytes stored in bank 5
+        ldx #$0200
+        stx APUIO2              ; destination address
+        sep #$20
+        lda #$01
+        sta APUIO1              ; non-zero: transfer follows
+        lda #$CC
+        sta APUIO0
+@ack:
+        cmp APUIO0
+        bne @ack
+        stz apu_idx
+
+        ldx #$0000              ; bank 4: up to 32 KB
+@bank4:
+        cpx apu_len
+        beq @finish
+        cpx #$8000
+        beq @bank5_start
+        lda f:$048000,x
+        jsr SendApuByte
+        inx
+        bra @bank4
+@bank5_start:
+        ldx #$0000
+@bank5:
+        cpx apu_len2
+        beq @finish
+        lda f:$058000,x
+        jsr SendApuByte
+        inx
+        bra @bank5
+@finish:
+        ldx #$0200
+        stx APUIO2              ; entry point
+        stz APUIO1              ; zero: jump
+        lda apu_idx
+        inc a
+        bne @kick
+        inc a                   ; kick value must not be zero
+@kick:
+        sta APUIO0
+@kickack:
+        cmp APUIO0
+        bne @kickack
+        rts
+
+SendApuByte:
+        .a8
+        .i16
+        sta APUIO1
+        lda apu_idx
+        sta APUIO0
+@wait:
+        cmp APUIO0
+        bne @wait
+        inc apu_idx
+        rts
+
+; =============================================================================
 Nmi:
         rep #$30
         pha
@@ -517,7 +615,7 @@ ZeroWord:
         .ascii "SNESCURI GAME        "
         .byte $20               ; LoROM, slow
         .byte $00               ; ROM only
-        .byte $07               ; 128 KB
+        .byte $08               ; 256 KB
         .byte $00               ; no SRAM
         .byte $01               ; North America
         .byte $00               ; developer id

@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <d3d11.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 
 #include <filesystem>
@@ -168,6 +169,58 @@ std::string ExeDir() {
     std::vector<wchar_t> buf(4096, L'\0');
     DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
     return fs::path(std::wstring(buf.data(), n)).parent_path().u8string();
+}
+
+namespace {
+HWAVEOUT g_wave = nullptr;
+WAVEHDR g_hdr = {};
+std::vector<int16_t> g_audio;
+size_t g_audioStart = 0;
+int g_audioRate = 32000;
+}  // namespace
+
+bool AudioPlay(const std::vector<int16_t>& stereo, int rate, size_t startFrame) {
+    AudioStop();
+    if (startFrame * 2 >= stereo.size()) return false;
+    g_audio.assign(stereo.begin() + (ptrdiff_t)(startFrame * 2), stereo.end());
+    g_audioStart = startFrame;
+    g_audioRate = rate;
+    WAVEFORMATEX wf = {};
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = 2;
+    wf.nSamplesPerSec = (DWORD)rate;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = 4;
+    wf.nAvgBytesPerSec = (DWORD)rate * 4;
+    if (waveOutOpen(&g_wave, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        g_wave = nullptr;
+        return false;
+    }
+    g_hdr = {};
+    g_hdr.lpData = (LPSTR)g_audio.data();
+    g_hdr.dwBufferLength = (DWORD)(g_audio.size() * sizeof(int16_t));
+    waveOutPrepareHeader(g_wave, &g_hdr, sizeof(g_hdr));
+    waveOutWrite(g_wave, &g_hdr, sizeof(g_hdr));
+    return true;
+}
+
+void AudioStop() {
+    if (!g_wave) return;
+    waveOutReset(g_wave);
+    waveOutUnprepareHeader(g_wave, &g_hdr, sizeof(g_hdr));
+    waveOutClose(g_wave);
+    g_wave = nullptr;
+}
+
+bool AudioIsPlaying() { return g_wave && !(g_hdr.dwFlags & WHDR_DONE); }
+
+double AudioPositionSeconds() {
+    if (!g_wave) return 0.0;
+    MMTIME t = {};
+    t.wType = TIME_SAMPLES;
+    waveOutGetPosition(g_wave, &t, sizeof(t));
+    size_t frames = t.wType == TIME_SAMPLES ? (size_t)t.u.sample : (size_t)t.u.cb / 4;
+    return (double)(g_audioStart + frames) / g_audioRate;
 }
 
 void SetWindowTitle(const std::string& title) {

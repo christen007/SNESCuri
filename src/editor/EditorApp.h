@@ -55,6 +55,7 @@ private:
     void DrawOutputLog();
     void DrawSpriteAnimator();
     void DrawPopups();
+    void DrawMusicPanel();
 
     void DetailsProject();
     void DetailsBackground();
@@ -74,6 +75,14 @@ private:
     void ExportDialog();
     void Play();
     void CheckHotReload();
+    void RebuildMusic();
+    void ImportMidi(const std::string& path);
+    void BrowseMidi();
+    void AddSample(const std::string& path);
+    void BrowseSample();
+    void PlayPreview(double fromSeconds);
+    void StopPreview();
+    std::string InstrumentLabel(const std::string& id, int channel) const;
     void MarkDirty() { dirty_ = true; }
     void Defer(std::function<void()> fn) { deferred_.push_back(std::move(fn)); }
 
@@ -132,7 +141,11 @@ private:
 
     // hot reload
     double nextReloadCheck_ = 0;
-    std::filesystem::file_time_type bgTime_{}, playerTime_{};
+    std::filesystem::file_time_type bgTime_{}, playerTime_{}, midiTime_{};
+    std::map<std::string, std::filesystem::file_time_type> sampleTimes_;
+
+    // music preview
+    std::vector<int16_t> previewPcm_;
 
     // popups
     bool openUnsaved_ = false;
@@ -147,5 +160,5 @@ private:
 
     // panel visibility
     bool showViewport_ = true, showOutliner_ = true, showDetails_ = true, showContent_ = true, showVram_ = true,
-         showLog_ = true, showAnimator_ = true;
+         showLog_ = true, showAnimator_ = true, showMusic_ = true;
 };

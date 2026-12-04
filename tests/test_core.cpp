@@ -1,9 +1,15 @@
 // Core unit tests (no framework): exit code 0 = all passed.
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <string>
 
+#include "core/Audio.h"
 #include "core/Json.h"
+#include "core/Midi.h"
+#include "core/Music.h"
 #include "core/Rom.h"
 #include "core/Snes.h"
 
@@ -149,7 +155,7 @@ static void TestRom() {
     auto r = BuildRom(in);
     CHECK(r.ok);
     if (!r.ok) { std::printf("  %s\n", r.error.c_str()); return; }
-    CHECK(r.rom.size() == 128 * 1024);
+    CHECK(r.rom.size() == 256 * 1024);
     CHECK(std::memcmp(&r.rom[0x7FC0], "TEST GAME", 9) == 0);
     unsigned sum = 0;
     for (u8 b : r.rom) sum += b;
@@ -180,6 +186,82 @@ static void TestJson() {
     CHECK(!json::Parse("{\"a\": }", back, err));
 }
 
+static std::vector<uint8_t> TinyMidi() {
+    // format 0, 96 PPQ, 120 BPM: C4 for one beat then E4 with a pitch bend, loop marker at 0
+    std::vector<uint8_t> trk = {0x00, 0xFF, 0x06, 0x09, 'l', 'o', 'o', 'p', 'S', 't', 'a', 'r', 't',
+                                0x00, 0xC0, 73,                 // flute
+                                0x00, 0x90, 60, 100, 0x60, 0x80, 60, 0,
+                                0x00, 0x90, 64, 90, 0x30, 0xE0, 0x00, 0x50,  // bend up
+                                0x30, 0x80, 64, 0, 0x00, 0xFF, 0x2F, 0x00};
+    std::vector<uint8_t> d = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, 'M', 'T', 'r', 'k', 0, 0, 0,
+                              (uint8_t)trk.size()};
+    d.insert(d.end(), trk.begin(), trk.end());
+    return d;
+}
+
+static void TestMidiAndMusic() {
+    midi::File mf;
+    std::string err;
+    CHECK(midi::Parse(TinyMidi(), mf, err));
+    CHECK(mf.division == 96 && mf.events.size() >= 6);
+    midi::TempoMap tm(mf);
+    CHECK(std::abs(tm.Seconds(96) - 0.5) < 1e-9);
+
+    music::Settings st;
+    auto b = music::Convert(mf, st, ".");
+    CHECK(b.ok);
+    if (!b.ok) { std::printf("  %s\n", b.error.c_str()); return; }
+    CHECK(b.info.notes == 2);
+    CHECK(b.instruments.size() == 1 && b.instruments[0].id == "flute");
+    CHECK(std::abs(b.info.seconds - 1.0) < 0.02);
+    CHECK(b.loopAddr == music::aram::kEvents);
+    CHECK(b.image.size() > 0x0C04 && b.aramUsed() < 0x4000);
+    // first event: note on voice 0 with C4 pitch for a 500 Hz-root, 32 kHz sample
+    CHECK(b.events[0] == (music::OpNoteOn | 0));
+    int p = b.events[1] | (b.events[2] << 8);
+    CHECK(std::abs(p - (int)std::lround(4096.0 * audio::NoteHz(60) / 500.0)) <= 1);
+    auto w = music::DriverWrites(b, 420);
+    int kons = 0, pitchUpdates = 0;
+    for (auto& x : w) {
+        if (x.reg == 0x4C && x.value) kons++;
+        if (x.tick > 110 && (x.reg & 0x0F) == 2) pitchUpdates++;
+    }
+    CHECK(kons >= 4);           // two notes, looping
+    CHECK(pitchUpdates >= 1);   // the bend
+    auto pcm = music::RenderPreview(b, 1);
+    CHECK(pcm.size() > 32000);
+    int peak = 0;
+    for (int16_t v : pcm) peak = std::max(peak, std::abs((int)v));
+    CHECK(peak > 2000);
+
+    // Muting the only channel leaves nothing to play.
+    st.Channel(0).mute = true;
+    CHECK(!music::Convert(mf, st, ".").ok);
+}
+
+static void TestBrr() {
+    audio::Sample s;
+    s.rate = 16000;
+    for (int i = 0; i < 1000; ++i) s.pcm.push_back((int16_t)(12000 * std::sin(i * 0.07) + 3000 * std::sin(i * 0.31)));
+    auto brr = audio::EncodeBrr(s);
+    CHECK(brr.data.size() % 9 == 0);
+    CHECK((brr.data.back() & 0) == 0 && (brr.data[brr.data.size() - 9] & 1) == 1);  // end flag on last block
+    auto dec = audio::DecodeBrr(brr.data);
+    double err = 0, sig = 0;
+    for (size_t i = 0; i < s.pcm.size(); ++i) {
+        err += std::pow((double)dec[i] - s.pcm[i], 2);
+        sig += std::pow((double)s.pcm[i], 2);
+    }
+    double snr = 10 * std::log10(sig / std::max(1.0, err));
+    CHECK(snr > 30);
+    if (snr <= 30) std::printf("  BRR SNR %.1f dB\n", snr);
+    for (auto& in : audio::BuiltinInstruments()) {
+        auto b = audio::EncodeBrr(in.sample);
+        CHECK(!b.data.empty());
+        if (in.sample.loop) CHECK((b.data[0] & 2) && b.loopOffset == 0);
+    }
+}
+
 int main() {
     TestColor();
     TestEncode();
@@ -188,6 +270,8 @@ int main() {
     TestSprites();
     TestRom();
     TestJson();
+    TestMidiAndMusic();
+    TestBrr();
     if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
     std::printf("all core tests passed\n");
     return 0;

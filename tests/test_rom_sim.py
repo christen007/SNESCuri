@@ -26,6 +26,8 @@ def main():
     assets = os.path.join(work, "assets")
     subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "make_example_assets.py"), assets, "--rgba"],
                           stdout=subprocess.DEVNULL)
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "make_example_music.py"),
+                           os.path.join(assets, "meadow_theme.mid")], stdout=subprocess.DEVNULL)
     proj = open(os.path.join(ROOT, "examples", "Meadow", "Meadow.snesproj")).read().replace(".png", ".rgba")
     pp = os.path.join(work, "Meadow.snesproj")
     open(pp, "w").write(proj)

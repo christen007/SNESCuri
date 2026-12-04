@@ -35,6 +35,7 @@ class Snes:
         self.scroll_latch = 0
         self.nmi_flag = 0
         self.joy = 0
+        self.apu = Apu()
         # CPU
         self.A = self.X = self.Y = 0
         self.S = 0x01FF
@@ -56,6 +57,8 @@ class Snes:
         if (bank & 0x7F) < 0x40:
             if off < 0x2000:
                 return self.wram[off]
+            if 0x2140 <= off < 0x2180:
+                return self.apu.cpu_read((off - 0x2140) & 3)
             if 0x2100 <= off < 0x2200:
                 return 0
             if 0x4000 <= off < 0x4400:
@@ -82,6 +85,8 @@ class Snes:
         if (bank & 0x7F) < 0x40:
             if off < 0x2000:
                 self.wram[off] = v
+            elif 0x2140 <= off < 0x2180:
+                self.apu.cpu_write((off - 0x2140) & 3, v)
             elif 0x2100 <= off < 0x2200:
                 self.write_ppu(off, v)
             elif 0x4000 <= off < 0x4400:
@@ -450,7 +455,7 @@ class Snes:
             raise SimError("implied op not implemented: " + name)
 
     # ---------------- frame loop ----------------
-    def run_until_wait(self, limit=400000):
+    def run_until_wait(self, limit=5000000):
         n = 0
         while not self.waiting:
             self.step()
@@ -577,6 +582,367 @@ def _install_dynamic_ops():
 
 
 _install_dynamic_ops()
+
+
+# =============================================================================
+# Audio side: SPC700 CPU, timers, DSP register log, and a high-level model of
+# the IPL boot ROM upload protocol (the real boot ROM is not included).
+
+class Apu:
+    def __init__(self):
+        self.ram = bytearray(0x10000)
+        self.to_cpu = [0xAA, 0xBB, 0, 0]
+        self.from_cpu = [0, 0, 0, 0]
+        self.state = "wait_cc"
+        self.ptr = 0
+        self.expected = 0
+        self.uploaded = 0
+        # CPU
+        self.A = self.X = self.Y = 0
+        self.SP = 0xEF
+        self.PSW = 0
+        self.PC = 0
+        self.cycles = 0
+        self.steps = 0
+        # timers
+        self.control = 0
+        self.t0div = 0
+        self.t0stage = 0
+        self.t0count = 0
+        self.t0out = 0
+        self.ticks = 0
+        # DSP
+        self.dsp_addr = 0
+        self.dsp = bytearray(128)
+        self.log = []
+
+    # ---- 65816-facing ports and boot protocol ----
+    def cpu_read(self, port):
+        return self.to_cpu[port]
+
+    def cpu_write(self, port, v):
+        self.from_cpu[port] = v
+        if self.state == "running":
+            return
+        if port != 0:
+            return
+        if self.state == "wait_cc":
+            if v == 0xCC:
+                self._command(v)
+        elif self.state == "transfer":
+            if v == self.expected:
+                self.ram[self.ptr & 0xFFFF] = self.from_cpu[1]
+                self.ptr += 1
+                self.uploaded += 1
+                self.to_cpu[0] = v
+                self.expected = (self.expected + 1) & 0xFF
+            elif (self.expected - v) & 0x80:
+                self._command(v)
+
+    def _command(self, v):
+        self.to_cpu[0] = v
+        addr = self.from_cpu[2] | (self.from_cpu[3] << 8)
+        if self.from_cpu[1]:
+            self.state = "transfer"
+            self.ptr = addr
+            self.expected = 0
+        else:
+            self.state = "running"
+            self.PC = addr
+            self.to_cpu = [0, 0, 0, 0] if False else self.to_cpu
+
+    # ---- memory ----
+    def rd(self, a):
+        a &= 0xFFFF
+        if 0xF0 <= a <= 0xFF:
+            if a == 0xF3:
+                return self.dsp[self.dsp_addr & 0x7F]
+            if 0xF4 <= a <= 0xF7:
+                return self.from_cpu[a - 0xF4]
+            if a == 0xFD:
+                v = self.t0out
+                self.t0out = 0
+                if v == 0 and (self.control & 1):
+                    self._skip_to_next_tick()
+                return v
+            if a in (0xFE, 0xFF):
+                return 0
+            return self.ram[a]
+        return self.ram[a]
+
+    def wr(self, a, v):
+        a &= 0xFFFF
+        v &= 0xFF
+        if 0xF0 <= a <= 0xFF:
+            if a == 0xF1:
+                if (v & 1) and not (self.control & 1):
+                    self.t0stage = self.t0count = self.t0out = 0
+                self.control = v
+            elif a == 0xF2:
+                self.dsp_addr = v
+            elif a == 0xF3:
+                if self.dsp_addr < 0x80:
+                    self.dsp[self.dsp_addr] = v
+                    self.log.append((self.ticks, self.dsp_addr, v))
+            elif 0xF4 <= a <= 0xF7:
+                self.to_cpu[a - 0xF4] = v
+            elif a == 0xFA:
+                self.t0div = v
+            return
+        self.ram[a] = v
+
+    def _timer(self, dc):
+        if not (self.control & 1):
+            return
+        self.t0stage += dc
+        div = self.t0div or 256
+        while self.t0stage >= 128:
+            self.t0stage -= 128
+            self.t0count += 1
+            if self.t0count >= div:
+                self.t0count = 0
+                self.t0out = (self.t0out + 1) & 15
+                self.ticks += 1
+
+    def _skip_to_next_tick(self):
+        div = self.t0div or 256
+        need = (div - self.t0count) * 128 - self.t0stage
+        self.cycles += need
+        self._timer(need)
+        # the value is picked up by the next read of $FD
+
+    # ---- CPU ----
+    def fetch(self):
+        v = self.ram[self.PC & 0xFFFF]
+        self.PC = (self.PC + 1) & 0xFFFF
+        return v
+
+    def setnz(self, v):
+        self.PSW = (self.PSW & ~0x82) | (0x80 if v & 0x80 else 0) | (0x02 if (v & 0xFF) == 0 else 0)
+
+    def push(self, v):
+        self.ram[0x100 | self.SP] = v & 0xFF
+        self.SP = (self.SP - 1) & 0xFF
+
+    def pop(self):
+        self.SP = (self.SP + 1) & 0xFF
+        return self.ram[0x100 | self.SP]
+
+    def addr(self, kind, val):
+        if kind == "dp":
+            return val
+        if kind == "dpx":
+            return (val + self.X) & 0xFF
+        if kind == "abs":
+            return val
+        if kind == "absx":
+            return (val + self.X) & 0xFFFF
+        if kind == "absy":
+            return (val + self.Y) & 0xFFFF
+        if kind == "idpy":
+            return ((self.ram[val] | (self.ram[(val + 1) & 0xFF] << 8)) + self.Y) & 0xFFFF
+        raise SimError("bad SPC addressing " + kind)
+
+    def get(self, kind, val):
+        if kind in ("a", "x", "y"):
+            return getattr(self, kind.upper())
+        if kind == "sp":
+            return self.SP
+        if kind == "imm":
+            return val
+        return self.rd(self.addr(kind, val))
+
+    def put(self, kind, val, v):
+        v &= 0xFF
+        if kind in ("a", "x", "y"):
+            setattr(self, kind.upper(), v)
+        elif kind == "sp":
+            self.SP = v
+        else:
+            self.wr(self.addr(kind, val), v)
+
+    def step(self):
+        pc0 = self.PC
+        op = self.fetch()
+        self.steps += 1
+        ent = SPC_TABLE.get(op)
+        if ent is None:
+            raise SimError(f"SPC700: unsupported opcode ${op:02X} at ${pc0:04X}")
+        mnem, kinds, enc, cyc = ent
+        vals = []
+        if enc == "i" or enc == "d":
+            vals = [self.fetch()]
+        elif enc == "w":
+            lo = self.fetch()
+            vals = [lo | (self.fetch() << 8)]
+        elif enc in ("DI", "DS"):
+            first = self.fetch()
+            second = self.fetch()
+            vals = [second, first]  # operands in source order: dst, src
+        elif enc == "dr":
+            d = self.fetch()
+            r = self.fetch()
+            vals = [d, r]
+        elif enc == "r":
+            vals = [self.fetch()]
+        # align vals with kinds (register operands carry no value)
+        it = iter(vals)
+        ops = []
+        for k in kinds:
+            if k in ("a", "x", "y", "sp", "ya"):
+                ops.append((k, None))
+            else:
+                ops.append((k, next(it)))
+        self.exec(mnem, ops, pc0)
+        self.cycles += cyc
+        self._timer(cyc)
+
+    def rel(self, r):
+        return r - 256 if r & 0x80 else r
+
+    def exec(self, m, ops, pc0):
+        if m == "mov":
+            (dk, dv), (sk, sv) = ops
+            v = self.get(sk, sv)
+            self.put(dk, dv, v)
+            if dk in ("a", "x", "y"):
+                self.setnz(v)
+        elif m == "movw":
+            (dk, dv), (sk, sv) = ops
+            if dk == "ya":
+                lo = self.rd(sv)
+                hi = self.rd((sv + 1) & 0xFF)
+                self.A, self.Y = lo, hi
+                w = lo | (hi << 8)
+                self.PSW = (self.PSW & ~0x82) | (0x80 if w & 0x8000 else 0) | (0x02 if w == 0 else 0)
+            else:
+                self.wr(dv, self.A)
+                self.wr((dv + 1) & 0xFF, self.Y)
+        elif m in ("incw", "decw"):
+            d = ops[0][1]
+            w = self.ram[d] | (self.ram[(d + 1) & 0xFF] << 8)
+            w = (w + (1 if m == "incw" else -1)) & 0xFFFF
+            self.ram[d] = w & 0xFF
+            self.ram[(d + 1) & 0xFF] = w >> 8
+            self.PSW = (self.PSW & ~0x82) | (0x80 if w & 0x8000 else 0) | (0x02 if w == 0 else 0)
+        elif m in ("adc", "sbc"):
+            (dk, dv), (sk, sv) = ops
+            a = self.get(dk, dv)
+            b = self.get(sk, sv)
+            c = self.PSW & 1
+            if m == "sbc":
+                b ^= 0xFF
+            r = a + b + c
+            self.PSW = (self.PSW & ~0x41) | (1 if r > 0xFF else 0) | (0x40 if (~(a ^ b) & (a ^ r) & 0x80) else 0)
+            self.put(dk, dv, r)
+            self.setnz(r)
+        elif m == "cmp":
+            (dk, dv), (sk, sv) = ops
+            a = self.get(dk, dv)
+            b = self.get(sk, sv)
+            r = a - b
+            self.PSW = (self.PSW & ~1) | (1 if r >= 0 else 0)
+            self.setnz(r & 0xFF)
+        elif m in ("and", "or", "eor"):
+            (dk, dv), (sk, sv) = ops
+            a = self.get(dk, dv)
+            b = self.get(sk, sv)
+            r = a & b if m == "and" else a | b if m == "or" else a ^ b
+            self.put(dk, dv, r)
+            self.setnz(r)
+        elif m in ("inc", "dec"):
+            k, v = ops[0]
+            r = (self.get(k, v) + (1 if m == "inc" else -1)) & 0xFF
+            self.put(k, v, r)
+            self.setnz(r)
+        elif m in ("asl", "lsr", "rol", "ror"):
+            k, v = ops[0]
+            x = self.get(k, v)
+            c = self.PSW & 1
+            if m == "asl":
+                r, nc = (x << 1) & 0xFF, x >> 7
+            elif m == "lsr":
+                r, nc = x >> 1, x & 1
+            elif m == "rol":
+                r, nc = ((x << 1) | c) & 0xFF, x >> 7
+            else:
+                r, nc = (x >> 1) | (c << 7), x & 1
+            self.PSW = (self.PSW & ~1) | nc
+            self.put(k, v, r)
+            self.setnz(r)
+        elif m == "xcn":
+            self.A = ((self.A << 4) | (self.A >> 4)) & 0xFF
+            self.setnz(self.A)
+        elif m == "push":
+            self.push(getattr(self, ops[0][0].upper()))
+        elif m == "pop":
+            setattr(self, ops[0][0].upper(), self.pop())
+        elif m == "jmp":
+            self.PC = ops[0][1]
+        elif m == "call":
+            self.push(self.PC >> 8)
+            self.push(self.PC & 0xFF)
+            self.PC = ops[0][1]
+        elif m == "dbnz":
+            k, v = ops[0]
+            r = (self.get(k, v) - 1) & 0xFF
+            self.put(k, v, r)
+            if r:
+                self.PC = (self.PC + self.rel(ops[1][1])) & 0xFFFF
+        elif m == "cbne":
+            if self.A != self.rd(ops[0][1]):
+                self.PC = (self.PC + self.rel(ops[1][1])) & 0xFFFF
+        elif m == "mul":
+            r = self.Y * self.A
+            self.A, self.Y = r & 0xFF, r >> 8
+            self.setnz(self.Y)
+        elif m == "ret":
+            lo = self.pop()
+            self.PC = lo | (self.pop() << 8)
+        elif m == "nop":
+            pass
+        elif m == "clrc":
+            self.PSW &= ~1
+        elif m == "setc":
+            self.PSW |= 1
+        elif m in SPC_BRANCH_COND:
+            if SPC_BRANCH_COND[m](self.PSW):
+                self.PC = (self.PC + self.rel(ops[0][1])) & 0xFFFF
+        else:
+            raise SimError(f"SPC700: '{m}' not implemented (at ${pc0:04X})")
+
+    def run_ticks(self, n, limit=20_000_000):
+        target = self.ticks + n
+        start = self.steps
+        while self.ticks < target:
+            self.step()
+            if self.steps - start > limit:
+                raise SimError("SPC700 ran too long")
+
+
+def _build_spc_table():
+    import spc700asm as S
+    cyc = {0xE8: 2, 0xCD: 2, 0x8D: 2, 0xE4: 3, 0xF5: 5, 0xF7: 6, 0xC4: 4, 0x8F: 5, 0xFA: 5, 0xD8: 4, 0xF8: 3,
+           0xEB: 3, 0x7D: 2, 0x5D: 2, 0xDD: 2, 0xFD: 2, 0xBD: 2, 0xBA: 5, 0xDA: 4, 0x3A: 6, 0x1A: 6, 0x08: 2,
+           0x04: 3, 0x28: 2, 0x24: 3, 0x48: 2, 0x68: 2, 0xAD: 2, 0x1C: 2, 0x5C: 2, 0x9F: 5, 0xBC: 2, 0x9C: 2,
+           0x3D: 2, 0x1D: 2, 0xAB: 4, 0x8B: 4, 0x2D: 4, 0xAE: 4, 0x6E: 6, 0xFE: 5, 0x2E: 6, 0x5F: 3, 0x3F: 8,
+           0x6F: 5, 0x60: 2, 0x80: 2, 0x7A: 5, 0xE5: 4, 0xC5: 5, 0xD5: 6, 0x18: 5}
+    t = {}
+    for key, (code, enc) in S.OPS.items():
+        t[code] = (key[0], key[1:], enc, cyc.get(code, 4))
+    for name, code in S.IMPLIED.items():
+        t[code] = (name, (), "", cyc.get(code, 2))
+    for name, code in S.BRANCH.items():
+        t[code] = (name, ("rel",), "r", 3)
+    return t
+
+
+SPC_TABLE = _build_spc_table()
+SPC_BRANCH_COND = {
+    "bra": lambda p: True, "beq": lambda p: p & 2, "bne": lambda p: not p & 2, "bcc": lambda p: not p & 1,
+    "bcs": lambda p: p & 1, "bmi": lambda p: p & 0x80, "bpl": lambda p: not p & 0x80,
+    "bvc": lambda p: not p & 0x40, "bvs": lambda p: p & 0x40,
+}
 
 
 def save_png(pixels, path, scale=2):
