@@ -22,8 +22,11 @@ press **Play**, and get a real `.sfc` ROM that runs in any SNES emulator.
 
 ## Getting the app
 
-Every push to GitHub builds `SNESCuri.exe` automatically (Actions tab > latest run > Artifacts >
-`SNESCuri-windows-x64`). Unzip and run `SNESCuri.exe`. The zip includes the Meadow example project.
+**[Download SNESCuri for Windows (zip)](https://github.com/christen007/SNESCuri/releases/latest/download/SNESCuri-windows-x64.zip)**
+
+Extract the zip, open the `SNESCuri` folder and run `SNESCuri.exe`. If SmartScreen warns you, choose
+**More info > Run anyway** (the app is not code-signed yet). Every push to `main` rebuilds this download
+automatically; see the [Releases page](https://github.com/christen007/SNESCuri/releases/latest).
 
 To build it yourself: Visual Studio 2022 with "Desktop development with C++", then
 

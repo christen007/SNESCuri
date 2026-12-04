@@ -57,3 +57,41 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow
           python3 tests/test_rom_sim.py build/snescuri-cli
+
+  release:
+    name: Publish latest release
+    needs: [windows, engine]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: SNESCuri-windows-x64
+          path: SNESCuri
+
+      - name: Zip
+        run: zip -r -q SNESCuri-windows-x64.zip SNESCuri
+
+      - name: Publish rolling "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<NOTES
+          **Download:** \`SNESCuri-windows-x64.zip\` below.
+
+          1. Right-click the zip > **Extract All**.
+          2. Open the **SNESCuri** folder and run **SNESCuri.exe** (grey icon with purple buttons).
+          3. If Windows SmartScreen appears: **More info > Run anyway** (the app is not code-signed yet).
+          4. Welcome screen > **Open Example: Meadow**, then press **F5** to play.
+
+          Built from commit ${GITHUB_SHA::7}.
+          NOTES
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest SNESCuri-windows-x64.zip \
+            --target "$GITHUB_SHA" \
+            --title "SNESCuri - latest build" \
+            --notes-file notes.md \
+            --latest
