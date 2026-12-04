@@ -1,0 +1,25 @@
+{
+  "format": "snescuri-project",
+  "version": 1,
+  "name": "Meadow",
+  "romTitle": "MEADOW",
+  "template": "topdown",
+  "backdrop": [
+    16,
+    16,
+    24
+  ],
+  "level": {
+    "background": "assets/meadow.png"
+  },
+  "player": {
+    "spriteSheet": "assets/hero.png",
+    "frameSize": 16,
+    "framesPerDirection": 3,
+    "mirrorRight": false,
+    "startX": 248,
+    "startY": 120,
+    "speed": 1,
+    "animDelay": 8
+  }
+}

@@ -1,0 +1,59 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows editor (SNESCuri.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/SNESCuri"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item build/Release/SNESCuri.exe $out
+          Copy-Item build/Release/snescuri-cli.exe $out
+          Copy-Item -Recurse examples "$out/examples"
+          Copy-Item README.md $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SNESCuri-windows-x64
+          path: dist/SNESCuri
+
+  engine:
+    name: Engine + ROM simulation tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runtime binary matches its source
+        run: |
+          python3 tools/asm65816.py runtime/runtime.s /tmp/runtime.bin
+          cmp /tmp/runtime.bin runtime/runtime.bin
+
+      - name: Build core + CLI
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+      - name: Simulate exported ROM
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tests/test_rom_sim.py build/snescuri-cli

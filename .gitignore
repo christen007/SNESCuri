@@ -1,0 +1,8 @@
+build/
+out/
+dist/
+.vs/
+*.user
+examples/*/build/
+__pycache__/
+*.rgba
